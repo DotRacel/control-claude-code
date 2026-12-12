@@ -10,7 +10,7 @@
  * profile, an unknown-older claude gets the oldest, and either way the locator run that follows
  * reports exactly which gate (if any) failed to match — a bad guess degrades to a loud, specific
  * miss, not a silent wrong-rebind. So we always try to inject rather than refuse on the version
- * number alone. (This matches the product decision: never block launch on version.)
+ * number alone unless the release is known to lack inspector support.
  *
  * When a future release drifts a gate, the CI matrix (injection-compat) goes red on that version;
  * the fix is to add a gate variant in anchors.ts and a new profile entry here.
@@ -327,14 +327,26 @@ export interface ResolvedProfile {
   note: SelectNote | 'undetected';
 }
 
+const FIRST_VERSION_WITHOUT_INSPECTOR = '2.1.339';
+
+export class UnsupportedClaudeVersionError extends Error {
+  constructor(version: string) {
+    super(`Claude Code ${parseVersion(version).join('.')} is unsupported. Claude Code ${FIRST_VERSION_WITHOUT_INSPECTOR} and newer ignore BUN_INSPECT, which control-claude requires.`);
+    this.name = 'UnsupportedClaudeVersionError';
+  }
+}
+
 /**
- * Detect the version of `claudeBin` and resolve the profile to inject with. On probe failure,
- * falls back to the newest profile (optimistic) with note 'undetected'.
+ * Resolve the profile before launch. An undetected version gets the newest profile, while a
+ * release that ignores BUN_INSPECT cannot use this launch path.
  */
 export async function resolveProfile(claudeBin: string): Promise<ResolvedProfile> {
   const version = await detectClaudeVersion(claudeBin);
   if (version == null) {
     return { profile: newestProfile(), version: null, note: 'undetected' };
+  }
+  if (compareVersion(version, FIRST_VERSION_WITHOUT_INSPECTOR) >= 0) {
+    throw new UnsupportedClaudeVersionError(version);
   }
   const { profile, note } = selectProfile(version);
   return { profile, version, note };

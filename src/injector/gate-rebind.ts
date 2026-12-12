@@ -20,26 +20,8 @@ import crypto from 'node:crypto';
 import { InspectorClient } from './ws-client.ts';
 import { getFreePort, waitForPort, runLocator, treeKiller, DEFAULT_CLAUDE } from './attach.ts';
 import { fill, buildLocatorExpr, buildInteractiveLocatorExpr, buildChildLocatorExpr, childDhsRebind, type RebindConfig } from './anchors.ts';
-import { newestProfile, resolveProfile, type ResolvedProfile } from './profiles.ts';
+import { resolveProfile } from './profiles.ts';
 import { QR_INJECT_SOURCE } from './qr.ts';
-
-/**
- * Start resolving the injection profile WITHOUT blocking the launch.
- *
- * The profile is not needed until the locator expression is built — which is after spawn +
- * port-wait + attach — so awaiting it up front just added dead time before claude even started
- * (measured +178ms of a 249ms launch when it had to shell out to `claude --version`). Kick it off
- * here, await it at the point of use, and the residual cost overlaps the launch it used to precede.
- *
- * `.catch` keeps the "never block launch on version" contract total: resolveProfile is documented
- * not to throw, but an unawaited promise that rejected would surface as an unhandledRejection
- * before we reach the await.
- */
-function startProfileResolution(claudeBin: string): Promise<ResolvedProfile> {
-  return resolveProfile(claudeBin).catch(
-    (): ResolvedProfile => ({ profile: newestProfile(), version: null, note: 'undetected' }),
-  );
-}
 
 export interface GateRebindOpts extends RebindConfig {
   claudeBin?: string;
@@ -141,9 +123,7 @@ export async function launchWithGatesRebound(opts: GateRebindOpts): Promise<Gate
     onStderr,
   } = opts;
 
-  // Pick the injection profile for this claude version — the gate set can differ between versions
-  // (see profiles.ts). Resolved CONCURRENTLY with the launch and awaited at the locator below.
-  const profileP = startProfileResolution(claudeBin);
+  const { profile, version, note } = await resolveProfile(claudeBin);
 
   // Both inspector ports at once — ours and the one we pre-allocate for the child claude that
   // bridgeMain will spawn (on the spawner.spawn gate we inject BUN_INSPECT=<childInspectUrl> into
@@ -188,7 +168,6 @@ export async function launchWithGatesRebound(opts: GateRebindOpts): Promise<Gate
     await ic.send('Debugger.setBreakpointsActive', { active: true });
 
     // Locate all gates while still paused (Bun.file read works in the wait state).
-    const { profile, version, note } = await profileP;
     log(`[gate] claude version=${version ?? '(undetected)'} → profile=${profile.id} (${note})`);
     const GKEY = '__ccGates';
     const located = await runLocator(ic, buildLocatorExpr(GKEY, profile.gates), GKEY);
@@ -350,9 +329,7 @@ export async function launchInteractiveWithGatesRebound(opts: InteractiveLaunchO
     onStderr,
   } = opts;
 
-  // Pick the injection profile for this claude version (see profiles.ts). Resolved CONCURRENTLY
-  // with the launch and awaited at the locator below, so it never delays the TUI.
-  const profileP = startProfileResolution(claudeBin);
+  const { profile, version, note } = await resolveProfile(claudeBin);
 
   const port = await getFreePort();
   const token = '/cc-' + crypto.randomBytes(6).toString('hex');
@@ -385,7 +362,6 @@ export async function launchInteractiveWithGatesRebound(opts: InteractiveLaunchO
     await ic.send('Debugger.setBreakpointsActive', { active: true });
 
     // Locate the interactive gates while paused (Bun.file read works in the wait state).
-    const { profile, version, note } = await profileP;
     log(`[int] claude version=${version ?? '(undetected)'} → profile=${profile.id} (${note})`);
     const GKEY = '__ccIntGates';
     const located = await runLocator(ic, buildInteractiveLocatorExpr(GKEY, profile.interactiveGates), GKEY);

@@ -20,18 +20,20 @@
  * (that needs a credential and is what test-gates.ts does). Locatability is the version-fragile
  * half — the half that a routine `claude` release breaks — so it is what belongs in unattended CI.
  *
- * Exit 0 = every gate located. Exit 1 = at least one gate drifted (or claude failed to launch).
+ * Exit 0 = every gate located. Exit 1 = unsupported version, gate drift, or launch failure.
+ * `--report-unsupported` records a known unsupported version as informational for the latest CI leg.
  *
  * Run:  node test/verify-injection.ts            # CLAUDE_BIN=claude by default
  *       CCC_VERBOSE=1 node test/verify-injection.ts   # stream claude stderr while probing
  */
+import { appendFileSync } from 'node:fs';
 import { launchAndAttach, runLocator, type AttachHandle } from '../src/injector/attach.ts';
 import {
   buildLocatorExpr,
   buildInteractiveLocatorExpr,
   buildChildLocatorExpr,
 } from '../src/injector/anchors.ts';
-import { resolveProfile } from '../src/injector/profiles.ts';
+import { resolveProfile, UnsupportedClaudeVersionError, type ResolvedProfile } from '../src/injector/profiles.ts';
 
 /** Evaluate a locator expression, then poll the global it stashes its result on. */
 const locate = (ic: AttachHandle['ic'], expr: string, key: string): Promise<any> =>
@@ -74,8 +76,26 @@ function printTable(title: string, rows: Row[]): void {
 
 async function main() {
   const claudeBin = process.env.CLAUDE_BIN || 'claude';
-  // Detect the version and pick the profile — the SAME resolution the injector uses at launch.
-  const { profile, version, note } = await resolveProfile(claudeBin);
+  let resolved: ResolvedProfile;
+  try {
+    resolved = await resolveProfile(claudeBin);
+  } catch (e) {
+    if (!(e instanceof UnsupportedClaudeVersionError)) throw e;
+    if (process.argv.includes('--report-unsupported')) {
+      const summary = process.env.GITHUB_STEP_SUMMARY;
+      if (summary) {
+        console.log(`::notice title=Claude Code compatibility::${e.message}`);
+        appendFileSync(summary, `### Claude Code compatibility\n\n${e.message}\n`);
+      } else {
+        console.log(`[verify] ${e.message}`);
+      }
+      return;
+    }
+    console.error(`[verify] ${e.message}`);
+    process.exitCode = 1;
+    return;
+  }
+  const { profile, version, note } = resolved;
   const versionLabel = version ?? '(undetected)';
   console.log(`[verify] claude bin: ${claudeBin}`);
   console.log(`[verify] version:    ${versionLabel}`);

@@ -36,10 +36,11 @@ expect most of them to be widens.
 
 ## 1. Read the signal
 
-CI red: open the failed `injection-compat` job. Unattended runs check **`latest` only**, so the
-build that drifted is whatever `npm view @anthropic-ai/claude-code version` says today — the step
-log prints it, along with the per-gate table and the failing ids. (A `workflow_dispatch` run names
-the version you gave it in the leg.)
+Open the failed `injection-compat` job for the version, per-gate table, and failing IDs. The
+default matrix runs locator checks on 2.1.337 and checks the status of `latest`. Claude Code
+2.1.339 and newer ignore `BUN_INSPECT`, so the `latest` leg reports them as unsupported in the job
+summary. An explicit version check fails if that version is unsupported.
+[Claude Code release notes](https://github.com/anthropics/claude-code/releases/tag/v2.1.339)
 
 The **error string is the diagnosis** — it tells you which layer of the gate broke:
 
@@ -220,9 +221,7 @@ In `profiles.ts`:
 - `interactiveGates` and the child `--sdk-url` locator are shared unless *they* drifted — only add
   variants for what actually moved.
 
-Selection is optimistic and never throws, so you don't have to handle "unknown version" — a version
-past the newest `since` gets the newest profile; the point of the profile boundary is to route each
-known range to the gates that match it.
+Among releases with an inspector, a version past the newest `since` gets the newest profile.
 
 ---
 
@@ -259,15 +258,14 @@ known range to the gates that match it.
    child's `--sdk-url` gate is rebound and *used*. It reports its six links in order, so a red run
    tells you which one broke — and if a gate merely failed to locate it says so and sends you back
    here rather than blaming the chain.
-4. **CI:** nothing to add — `injection-compat` tracks `latest` on a daily cron, which is what
-   catches the *next* release. Use its `workflow_dispatch` input to run a specific version when you
-   want a boundary re-checked in CI rather than locally.
+4. **CI** runs the 2.1.337 locator checks daily. Use `workflow_dispatch` to check a specific
+   version at a profile boundary.
 
 ---
 
 ## 9. Land it
 
-- Update the `verifiedThrough` values (the matrix is `latest`-only; there is no version list).
+- Update the `verifiedThrough` values.
 - Update [docs/INTERNALS.md](INTERNALS.md) (the profile table) and the `version-compat-boundary`
   memory with the new drift + fix, so the next drift starts from the current truth.
 - Commit with a conventional prefix (`fix:` for a re-widened regex, `feat:` for a new profile) in
@@ -330,6 +328,6 @@ the new one.
 
 Profiles do not protect you here, and it is worth being precise about why: a profile scopes a gate
 *variant* to a version range, but a widen edits a gate that **all** profiles share. So a widen can
-break `legacy` while `latest` stays green — and since unattended CI checks `latest` only, that break
-ships. Most drift fixes are widens (three of the four on 2.1.239), which makes this the common case,
+break `legacy` while the default matrix stays green. Most drift fixes are widens (three of the
+four on 2.1.239), which makes this the common case,
 not the exotic one.

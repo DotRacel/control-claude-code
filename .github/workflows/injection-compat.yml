@@ -1,27 +1,21 @@
 name: Injection Compat
 
-# Does each supported `claude` still match our injection surface? A routine claude release can
-# reshape one of the minified guards the injector patches (see src/injector/anchors.ts). The
-# injection layer is version-PROFILED (src/injector/profiles.ts): each version range maps to a
-# gate set, and the injector detects the claude version at launch to pick one. This job proves,
-# per version, that the profile selected for it locates every gate.
+# Record whether the latest Claude Code release supports the inspector and verify the locators
+# against the last release that passed before Anthropic removed inspector support.
 #
 # It needs NO Anthropic credential: the idle `-p` host never enters the remote-control/login
 # path, and we only read the bundle over the inspector, never make a request. So it is safe to
 # run unattended on a schedule with nothing but a dummy key.
 
 on:
-  # Track new claude releases (the `latest` leg) — a red run is the early warning that a release
-  # drifted a gate and needs a new profile. GitHub emails the repo owner on a failed scheduled run.
+  # Track latest and check the pinned baseline on a daily schedule.
   schedule:
     - cron: '17 6 * * *' # daily 06:17 UTC (off the hour on purpose)
-  # Manual run — and the ONLY way to check a version other than `latest`. Set the input to one
-  # version to bisect where a drift was introduced, or to re-verify an older profile's range after
-  # widening a shared gate (see the note in the matrix job below).
+  # Set an explicit version to verify that release in isolation.
   workflow_dispatch:
     inputs:
       claude_version:
-        description: 'Single claude version to test (blank = latest). e.g. 2.1.238'
+        description: 'Single Claude Code version to test (blank = latest and 2.1.337)'
         default: ''
         required: false
   # Also verify when the injection surface itself changes — an anchors.ts / profiles.ts edit that
@@ -43,31 +37,20 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Compute the version list: the manual single-version input if given, else just `latest`.
-  #
-  # Unattended CI watches ONE version — whatever ships next. That is where a new drift appears, and
-  # a profile is how each older range keeps its own already-verified gate set, so re-testing those
-  # ranges on every cron run buys little.
-  #
-  # Know what this does NOT cover, because it is not hypothetical. Most drift fixes are WIDENS to a
-  # gate that ALL profiles share, not a new profile-scoped variant — three of the four 2.1.239 fixes
-  # were. `windowFwd` can only grow the search space so its first match cannot move, but a loosened
-  # REGEX can match a different, shorter span on an older bundle. That breaks `legacy` while `latest`
-  # stays green, and profiles cannot insulate against it because the widened gate is not per-profile.
-  # So after widening a shared gate, re-verify downward BY HAND — workflow_dispatch with the oldest
-  # version in each surviving profile's range, or locally per step 8 of INJECTION-DRIFT-RUNBOOK.md.
-  # Nothing here will catch it for you.
   matrix:
     runs-on: ubuntu-latest
     outputs:
       versions: ${{ steps.set.outputs.versions }}
     steps:
       - id: set
+        env:
+          REQUESTED_VERSION: ${{ inputs.claude_version }}
         run: |
-          if [ -n "${{ github.event.inputs.claude_version }}" ]; then
-            echo 'versions=["${{ github.event.inputs.claude_version }}"]' >> "$GITHUB_OUTPUT"
+          if [ -n "$REQUESTED_VERSION" ]; then
+            versions=$(jq -cn --arg version "$REQUESTED_VERSION" '[$version]')
+            printf 'versions=%s\n' "$versions" >> "$GITHUB_OUTPUT"
           else
-            echo 'versions=["latest"]' >> "$GITHUB_OUTPUT"
+            echo 'versions=["latest","2.1.337"]' >> "$GITHUB_OUTPUT"
           fi
 
   verify:
@@ -77,6 +60,8 @@ jobs:
       fail-fast: false # one drifted version must not hide the status of the others
       matrix:
         claude_version: ${{ fromJSON(needs.matrix.outputs.versions) }}
+    env:
+      CLAUDE_VERSION: ${{ matrix.claude_version }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -87,20 +72,22 @@ jobs:
       - run: npm ci
 
       # The real thing: the Bun-compiled binary the injector attaches to.
-      - name: Install claude (${{ matrix.claude_version }})
-        run: npm i -g @anthropic-ai/claude-code@${{ matrix.claude_version }}
+      - name: Install Claude Code
+        run: npm i -g "@anthropic-ai/claude-code@$CLAUDE_VERSION"
 
       - name: Record claude version
         run: claude --version
 
-      # verify-injection detects the version, picks the matching profile, and asserts every gate
-      # in that profile locates against the installed bundle. Exit 1 = this version drifted a gate
-      # its profile no longer matches → add a variant in anchors.ts + a profile in profiles.ts.
-      - name: Verify injection gates locate on this build
+      - name: Check Claude Code compatibility
         env:
           CLAUDE_BIN: claude
           # Keeps the idle `-p` host from prompting for a login before it opens the inspector.
           # No request is ever made with it — we attach, read the bundle, and kill the process.
           ANTHROPIC_API_KEY: sk-ant-ci-verify-injection-not-a-real-key
           CCC_VERBOSE: '1'
-        run: node test/verify-injection.ts
+        run: |
+          if [ "$CLAUDE_VERSION" = latest ]; then
+            node test/verify-injection.ts --report-unsupported
+          else
+            node test/verify-injection.ts
+          fi

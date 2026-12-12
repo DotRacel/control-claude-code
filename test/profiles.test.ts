@@ -13,7 +13,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { parseVersion, compareVersion, selectProfile, newestProfile, PROFILES, versionFromInstall, detectClaudeVersion } from '../src/injector/profiles.ts';
+import { parseVersion, compareVersion, selectProfile, newestProfile, PROFILES, versionFromInstall, detectClaudeVersion, resolveProfile, UnsupportedClaudeVersionError } from '../src/injector/profiles.ts';
+import { launchInteractiveWithGatesRebound, launchWithGatesRebound } from '../src/injector/gate-rebind.ts';
 
 test('parseVersion extracts x.y.z from various shapes', () => {
   assert.deepEqual(parseVersion('2.1.238'), [2, 1, 238]);
@@ -264,4 +265,35 @@ test('detectClaudeVersion falls back to the probe, and stays null when it cannot
     // Unrecognised layout → the `--version` fallback runs → non-executable file → null, no throw.
     assert.equal(await detectClaudeVersion(path.join(root, 'bin/claude')), null);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+test('both launch modes reject the first Claude Code release without inspector support', async (t) => {
+  const root = makeInstall((r) => {
+    fs.writeFileSync(path.join(r, 'bin/2.1.338'), 'not a program');
+    fs.writeFileSync(path.join(r, 'bin/2.1.339'), 'not a program');
+  });
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  const previous = await resolveProfile(path.join(root, 'bin/2.1.338'));
+  assert.equal(previous.profile.id, 'guarded-policy-wrapper');
+  const opts = {
+    claudeBin: path.join(root, 'bin/2.1.339'),
+    bridgeBaseUrl: 'http://127.0.0.1',
+    bridgeToken: 'test',
+  };
+  for (const launch of [launchInteractiveWithGatesRebound, launchWithGatesRebound]) {
+    await assert.rejects(launch(opts), {
+      name: 'UnsupportedClaudeVersionError',
+      message: /Claude Code 2\.1\.339 is unsupported.*BUN_INSPECT/,
+    });
+  }
+});
+
+test('version probe also rejects a newer Claude Code build in an unrecognised layout', async (t) => {
+  const root = makeInstall((r) => {
+    fs.writeFileSync(path.join(r, 'bin/claude'), '#!/bin/sh\necho "2.1.341 (Claude Code)"\n', { mode: 0o755 });
+  });
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  await assert.rejects(resolveProfile(path.join(root, 'bin/claude')), UnsupportedClaudeVersionError);
 });

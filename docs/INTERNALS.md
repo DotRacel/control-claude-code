@@ -57,16 +57,9 @@ profiles.ts` defines `PROFILES`, each a gate set for a version range, and the in
 claude version at launch (`detectClaudeVersion`) and picks one (`selectProfile`). `gate-rebind.ts`
 then locates/rebinds that profile's gates.
 
-Detection stays **off the launch's critical path**, deliberately. `claude --version` means booting
-a ~340MB Bun binary (120–270ms warm, worse cold) to print a string the install layout already
-spells out, and doing it *before* spawning made the launch 249ms → 427ms. So:
-
-- `versionFromInstall` reads it from the filesystem instead — the native installer's
-  `bin/claude → share/claude/versions/<x.y.z>` symlink, or the npm layout's `package.json`. Both
-  are matched strictly; anything else returns null rather than guessing.
-- only an unrecognised layout falls back to spawning `--version`, and
-- `gate-rebind.ts` starts the resolution **concurrently** with spawn + port-wait + attach, awaiting
-  it at the locator (the first point that needs it), so even that fallback overlaps the launch.
+`versionFromInstall` reads the version from the native installer's
+`bin/claude → share/claude/versions/<x.y.z>` symlink or the npm package's `package.json`. An
+unrecognised layout runs `claude --version` before launch, which took 120–270ms on a warm cache.
 
 Most gates are shared across every version — only the ones that actually drifted **structurally**
 carry variants in `anchors.ts` (named constants assembled by `headlessGates({trust, tokenUrl})`).
@@ -81,7 +74,7 @@ is absorbed by widening the one gate instead, so it never reaches this table. Kn
 | `chunked-dispatch` | 2.1.248 – 2.1.316 | **relocated**: the whole remote-control branch moved out of the entry into `chunk-77n86n8h.js`, regrouped into `refuseRemoteControlLocally` / `refuseRemoteControlIneligible` / `startRemoteControl`. Each gate anchors on a colon-destructure key in that chunk; policy neutralizes the shared `exitWithError` to cover all three eligibility checks at once | same as `async-token` |
 | `rendered-qr` | 2.1.317 – 2.1.318 | same as `chunked-dispatch`; interactive QR moves to the renderer and URL override to its defining module | same as `async-token` |
 | `policy-wrapper` | 2.1.319 – 2.1.323 | same as `rendered-qr`; interactive policy wraps the defining module's policy helper at `isPolicyAllowed` entry | same as `async-token` |
-| `guarded-policy-wrapper` | ≥ 2.1.324 (verified through 2.1.325) | same as `policy-wrapper`; interactive policy preserves the additional negative guard and wraps only the final policy helper | same as `async-token` |
+| `guarded-policy-wrapper` | 2.1.324–2.1.338 (latest locator check 2.1.337) | same as `policy-wrapper`; interactive policy preserves the additional negative guard and wraps only the final policy helper | same as `async-token` |
 
 A one-version profile like `preflight` is the expected shape, not a smell: 2.1.238 moved one guard
 and 2.1.239 moved the next one over. `chunked-dispatch` is the opposite shape — 2.1.248's re-chunk
@@ -181,25 +174,17 @@ through 2.1.310 without a new profile. All 17 gates locate on .309/.310 and ever
 (.229/.238/.239/.248); on .310 the trust gate hits and rebinds, environment registration reaches
 the local stub, and the full spawn chain reaches the child's data-plane WebSocket connection.
 
-Selection is **optimistic and never refuses on the version number**: an unknown-newer claude gets
-the newest profile, an unknown-older one gets the oldest (logged as `optimistic-newer` /
-`optimistic-older`). A wrong guess degrades to a loud, specific "gate X did not locate" — never a
-silent wrong-rebind. When a future release drifts a gate, add a variant in `anchors.ts` and a
-`PROFILES` entry here.
+Both launch modes resolve the version before starting the Claude Code session. Claude Code 2.1.339
+and newer ignore `BUN_INSPECT` and are rejected before launch. For earlier versions, selection
+remains optimistic outside the verified ranges. The locator reports any gate it cannot find.
+[Claude Code release notes](https://github.com/anthropics/claude-code/releases/tag/v2.1.339)
 
-`node test/verify-injection.ts` runs the injector's own locators for the detected profile (no auth
-— idle `-p` host, read-only), and the `injection-compat` CI workflow runs it against **`latest`** on
-a daily cron — the early warning that the release which just shipped drifted a gate.
+`node test/verify-injection.ts` runs read-only locators against an idle `-p` host. The daily
+`injection-compat` workflow runs those checks against 2.1.337 and reports `latest` as unsupported
+in the job summary when it lacks inspector support. Use the workflow's `workflow_dispatch` input
+to check a single version, including older profile boundaries after widening a shared locator.
 
-Deliberately forward-looking, not a compatibility sweep: each older range keeps the gate set a
-profile already pinned for it, so the value is in seeing the *next* release break. The cost is that
-CI cannot catch a widened shared gate regressing an older profile — a widen edits one gate that all
-profiles use — so that check is manual, and step 8 of the runbook is where it lives. Use the
-workflow's `workflow_dispatch` input to run any single version on demand.
-
-When that CI goes red — a release drifted a gate — [INJECTION-DRIFT-RUNBOOK.md](INJECTION-DRIFT-RUNBOOK.md)
-is the step-by-step: read the error string, get the binary, find the new code shape, decide
-widen-vs-branch, write the gate, reprofile, and verify (locate *and* rebind).
+See [INJECTION-DRIFT-RUNBOOK.md](INJECTION-DRIFT-RUNBOOK.md) for diagnosing a failed locator check.
 
 ## Launch cost
 
@@ -230,9 +215,8 @@ most-repeated one sits near the end of the file (~9ms per scan). `absLineCol` bi
 newline-offset table instead of `s.slice(0, idx).split("\n")` per gate, which copied up to 28MB and
 allocated a 60k-element array each time. Together: ~50ms off the locator.
 
-**Detection reads the filesystem, not a process.** See the note under
-[Version-profiled injection](#version-profiled-injection) — `claude --version` costs a full boot of
-a ~340MB binary, and it is resolved concurrently with the launch besides.
+**Read the installed version from the filesystem when possible.** `claude --version` costs a
+full boot of a ~340MB binary. See [Version-profiled injection](#version-profiled-injection).
 
 What is left is mostly real work: the bundle read is ~2ms (bunfs is mapped, not copied), and the
 rest is the regex matching each gate needs. The interactive locator is the slower of the two because

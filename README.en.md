@@ -33,8 +33,8 @@ the CLI too. For source development, run `nvm install && nvm use` to use the ver
 npm i -g control-claude-code
 ```
 
-Because of how it is implemented, this project is sensitive to Claude Code updates — so installing
-a stable version of Claude Code is recommended.
+Claude Code 2.1.339 and newer are unsupported. Those builds ignore `BUN_INSPECT`, which
+`control-claude` requires. [Claude Code release notes](https://github.com/anthropics/claude-code/releases/tag/v2.1.339)
 
 ## Usage
 

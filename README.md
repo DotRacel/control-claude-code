@@ -33,8 +33,8 @@
 npm i -g control-claude-code
 ```
 
-受限于实现方法，本项目对于 Claude Code 的更新是敏感的，因此建议您安装
-Claude Code 的稳定版本。
+Claude Code 2.1.339 及更新版本不受支持。这些版本会忽略 `control-claude` 所需的 `BUN_INSPECT` 环境变量。
+[Claude Code 发布说明](https://github.com/anthropics/claude-code/releases/tag/v2.1.339)
 
 ## 使用
 
